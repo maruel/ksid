@@ -6,9 +6,8 @@
 //
 // IDs are generated with [NewID], encoded to compact base32 Extended Hex
 // strings (≤13 chars, lexicographically sortable), and decoded with [Parse].
-// They implement [json.Marshaler], [json.Unmarshaler], [encoding.TextMarshaler],
-// and [encoding.TextUnmarshaler] so they work transparently as JSON values and
-// map keys.
+// IDs encode as strings in [encoding/json] and [encoding/json/v2], both as
+// values and as map keys.
 //
 // For multi-process deployments, call [InitIDSlice] once at startup to
 // partition the slice field and guarantee no collisions across instances.
@@ -18,7 +17,10 @@
 package ksid
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -76,7 +78,7 @@ func init() {
 // Time span: ~89 years from epoch (until ~2115), doublable by leveraging the 63rd bit.
 //
 // Max throughput: ~3.27B IDs/sec total (32768 per 10µs × 100,000 intervals/sec).
-type ID uint64
+type ID uint64 //nolint:recvcheck // JSON v2 marshaling accepts ID values; unmarshaling must mutate the receiver.
 
 // NewID generates a new time-based ID.
 //
@@ -152,28 +154,9 @@ func newIDFromParts(t10us, slice uint64) ID {
 // ensuring lexicographic string comparison matches numeric comparison.
 // Leading zero-characters are stripped for compactness. Zero IDs return "0".
 func (id ID) String() string {
-	if id != 0 {
-		var res [13]byte
-		res[0] = alphabet[(id>>59)&0x1F]
-		res[1] = alphabet[(id>>54)&0x1F]
-		res[2] = alphabet[(id>>49)&0x1F]
-		res[3] = alphabet[(id>>44)&0x1F]
-		res[4] = alphabet[(id>>39)&0x1F]
-		res[5] = alphabet[(id>>34)&0x1F]
-		res[6] = alphabet[(id>>29)&0x1F]
-		res[7] = alphabet[(id>>24)&0x1F]
-		res[8] = alphabet[(id>>19)&0x1F]
-		res[9] = alphabet[(id>>14)&0x1F]
-		res[10] = alphabet[(id>>9)&0x1F]
-		res[11] = alphabet[(id>>4)&0x1F]
-		res[12] = alphabet[(id<<1)&0x1F]
-		for i := range 13 {
-			if res[i] != '0' {
-				return string(res[i:])
-			}
-		}
-	}
-	return "0"
+	var buf [idEncodedLen]byte
+	i := id.encode(&buf)
+	return string(buf[i:])
 }
 
 // MarshalJSON implements json.Marshaler.
@@ -187,18 +170,44 @@ func (id *ID) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return err
 	}
-	parsed, err := Parse(s)
+	return id.UnmarshalText([]byte(s))
+}
+
+// MarshalJSONTo implements [encoding/json/v2.MarshalerTo].
+func (id ID) MarshalJSONTo(enc *jsontext.Encoder) error {
+	var buf [idEncodedLen + 2]byte
+	// Encode between the reserved quotes, then place the opening quote
+	// immediately before the first digit.
+	i := id.encode((*[idEncodedLen]byte)(buf[1:]))
+	buf[i] = '"'
+	buf[len(buf)-1] = '"'
+	return enc.WriteValue(buf[i:])
+}
+
+// UnmarshalJSONFrom implements [encoding/json/v2.UnmarshalerFrom].
+func (id *ID) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	kind := dec.PeekKind()
+	if kind != jsontext.KindString && kind != jsontext.KindNull {
+		// Let UnmarshalJSON report the existing error for other kinds.
+		return errors.ErrUnsupported
+	}
+	tok, err := dec.ReadToken()
 	if err != nil {
 		return err
 	}
-	*id = parsed
-	return nil
+	if kind == jsontext.KindNull {
+		*id = 0
+		return nil
+	}
+	return id.UnmarshalText([]byte(tok.String()))
 }
 
 // MarshalText implements encoding.TextMarshaler.
 // This allows ID to be used as a map key in JSON encoding.
 func (id ID) MarshalText() ([]byte, error) {
-	return []byte(id.String()), nil
+	var buf [idEncodedLen]byte
+	i := id.encode(&buf)
+	return bytes.Clone(buf[i:]), nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
@@ -241,6 +250,32 @@ func (id ID) Compare(other ID) int {
 		return 1
 	}
 	return 0
+}
+
+// encode writes the digits right-aligned and returns the first digit's index.
+func (id ID) encode(res *[idEncodedLen]byte) int {
+	if id != 0 {
+		res[0] = alphabet[(id>>59)&0x1F]
+		res[1] = alphabet[(id>>54)&0x1F]
+		res[2] = alphabet[(id>>49)&0x1F]
+		res[3] = alphabet[(id>>44)&0x1F]
+		res[4] = alphabet[(id>>39)&0x1F]
+		res[5] = alphabet[(id>>34)&0x1F]
+		res[6] = alphabet[(id>>29)&0x1F]
+		res[7] = alphabet[(id>>24)&0x1F]
+		res[8] = alphabet[(id>>19)&0x1F]
+		res[9] = alphabet[(id>>14)&0x1F]
+		res[10] = alphabet[(id>>9)&0x1F]
+		res[11] = alphabet[(id>>4)&0x1F]
+		res[12] = alphabet[(id<<1)&0x1F]
+		for i := range res {
+			if res[i] != '0' {
+				return i
+			}
+		}
+	}
+	res[len(res)-1] = '0'
+	return len(res) - 1
 }
 
 var (

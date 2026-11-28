@@ -6,6 +6,8 @@ package ksid
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"maps"
 	"sort"
 	"strings"
 	"testing"
@@ -205,7 +207,7 @@ func TestID(t *testing.T) {
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
 					var got ID
-					if err := json.Unmarshal([]byte(tt.input), &got); err != nil {
+					if err := got.UnmarshalJSON([]byte(tt.input)); err != nil {
 						t.Fatalf("UnmarshalJSON error: %v", err)
 					}
 					if got != tt.want {
@@ -232,6 +234,74 @@ func TestID(t *testing.T) {
 					var id ID
 					if err := json.Unmarshal([]byte(tt.input), &id); err == nil {
 						t.Error("expected error, got nil")
+					}
+				})
+			}
+		})
+	})
+
+	t.Run("MarshalJSONTo", func(t *testing.T) {
+		var _ jsonv2.MarshalerTo = ID(0)
+
+		t.Run("valid", func(t *testing.T) {
+			tests := []struct {
+				name  string
+				input map[ID]ID
+				want  string
+			}{
+				{"short IDs", map[ID]ID{1: 10}, `{"2":"K"}`},
+				{"zero and full width", map[ID]ID{0: 1<<63 - 1}, `{"0":"FVVVVVVVVVVVU"}`},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					got, err := jsonv2.Marshal(tt.input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(got) != tt.want {
+						t.Errorf("Marshal() = %s, want %s", got, tt.want)
+					}
+				})
+			}
+		})
+	})
+
+	t.Run("UnmarshalJSONFrom", func(t *testing.T) {
+		var _ jsonv2.UnmarshalerFrom = (*ID)(nil)
+
+		t.Run("valid", func(t *testing.T) {
+			t.Run("map keys and values", func(t *testing.T) {
+				want := map[ID]ID{1: 10}
+				var got map[ID]ID
+				if err := jsonv2.Unmarshal([]byte(`{"\u0032":"k"}`), &got); err != nil {
+					t.Fatal(err)
+				}
+				if !maps.Equal(got, want) {
+					t.Errorf("Unmarshal() = %v, want %v", got, want)
+				}
+			})
+
+			t.Run("null resets the ID", func(t *testing.T) {
+				id := NewID()
+				if err := jsonv2.Unmarshal([]byte("null"), &id); err != nil {
+					t.Fatal(err)
+				}
+				if id != 0 {
+					t.Errorf("Unmarshal(null) = %d, want 0", id)
+				}
+			})
+		})
+
+		t.Run("errors", func(t *testing.T) {
+			for _, input := range []string{`123`, `{"id":"2"}`, `"W"`, `"\u00"`} {
+				t.Run(input, func(t *testing.T) {
+					want := NewID()
+					id := want
+					if err := jsonv2.Unmarshal([]byte(input), &id); err == nil {
+						t.Errorf("Unmarshal(%s) succeeded, want error", input)
+					}
+					if id != want {
+						t.Errorf("Unmarshal(%s) changed the ID to %v, want %v", input, id, want)
 					}
 				})
 			}
@@ -521,6 +591,7 @@ func TestIDMarshalText(t *testing.T) {
 		}{
 			{"zero ID", 0, "0"},
 			{"small ID", 1, "2"},
+			{"full-width ID", 1<<63 - 1, "FVVVVVVVVVVVU"},
 			{"generated ID", NewID(), ""},
 		}
 
