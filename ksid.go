@@ -78,7 +78,7 @@ func init() {
 // Time span: ~89 years from epoch (until ~2115), doublable by leveraging the 63rd bit.
 //
 // Max throughput: ~3.27B IDs/sec total (32768 per 10µs × 100,000 intervals/sec).
-type ID uint64 //nolint:recvcheck // JSON v2 marshaling accepts ID values; unmarshaling must mutate the receiver.
+type ID uint64
 
 // NewID generates a new time-based ID.
 //
@@ -159,12 +159,12 @@ func (id ID) String() string {
 	return string(buf[i:])
 }
 
-// MarshalJSON implements json.Marshaler.
+// MarshalJSON implements [json.Marshaler].
 func (id ID) MarshalJSON() ([]byte, error) {
 	return json.Marshal(id.String())
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON implements [json.Unmarshaler].
 func (id *ID) UnmarshalJSON(data []byte) error {
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {

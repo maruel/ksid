@@ -20,7 +20,6 @@ import (
 // with the slice at the start of that interval, and restores the generator
 // state on cleanup. It returns the last issued interval.
 func setIDState(t *testing.T, ahead time.Duration) int64 {
-	t.Helper()
 	idMu.Lock()
 	defer idMu.Unlock()
 	oldLastT, oldSlice, oldInstance, oldTotal := idLastT10us, idSlice, idInstance, idTotalInstances
@@ -34,68 +33,85 @@ func setIDState(t *testing.T, ahead time.Duration) int64 {
 	return idLastT10us
 }
 
-// TestID tests all ID type methods using table-driven tests.
-func TestID(t *testing.T) {
-	t.Run("NewID", func(t *testing.T) {
-		t.Run("generates non-zero ID", func(t *testing.T) {
-			id := NewID()
-			if id == 0 {
-				t.Error("NewID returned zero")
-			}
-		})
-
-		t.Run("monotonic ordering", func(t *testing.T) {
-			ids := make([]ID, 1000)
-			for i := range ids {
-				ids[i] = NewID()
-			}
-
-			for i := 1; i < len(ids); i++ {
-				if ids[i] <= ids[i-1] {
-					t.Errorf("ID[%d] = %d <= ID[%d] = %d (not monotonic)", i, ids[i], i-1, ids[i-1])
-				}
-			}
-		})
-
-		t.Run("slice increment within same interval", func(t *testing.T) {
-			// Generate multiple IDs quickly to trigger same-interval logic
-			id1 := NewID()
-			id2 := NewID()
-			id3 := NewID()
-
-			// All should be unique and ordered
-			if id1 >= id2 || id2 >= id3 {
-				t.Error("IDs not properly ordered within same 10µs interval")
-			}
-		})
-
-		t.Run("slice overflow uses the next interval", func(t *testing.T) {
-			future := setIDState(t, time.Hour)
-			idMu.Lock()
-			idSlice = sliceMask
-			idMu.Unlock()
-			if id := NewID(); id.Slice() != 0 || int64(id>>15) != future+1 {
-				t.Errorf("NewID() = interval %d slice %d, want interval %d slice 0", id>>15, id.Slice(), future+1)
-			}
-		})
-
-		t.Run("clock behind last interval", func(t *testing.T) {
-			// A wall clock step back, or a fake clock such as testing/synctest,
-			// must not reissue IDs from an interval already used.
-			future := setIDState(t, time.Hour)
-			prev := newIDFromParts(uint64(future), 0)
-			for i := range 2 * (sliceMask + 1) {
-				id := NewID()
-				if id <= prev {
-					t.Fatalf("ID[%d] = %d <= %d (not monotonic)", i, id, prev)
-				}
-				prev = id
-			}
-		})
+//nolint:paralleltest // Rewinds the shared ID generator state, which parallel NewID callers observe.
+func TestNewID(t *testing.T) {
+	t.Run("generates non-zero ID", func(t *testing.T) {
+		id := NewID()
+		if id == 0 {
+			t.Error("NewID returned zero")
+		}
 	})
 
+	t.Run("monotonic ordering", func(t *testing.T) {
+		ids := make([]ID, 1000)
+		for i := range ids {
+			ids[i] = NewID()
+		}
+
+		for i := 1; i < len(ids); i++ {
+			if ids[i] <= ids[i-1] {
+				t.Errorf("ID[%d] = %d <= ID[%d] = %d (not monotonic)", i, ids[i], i-1, ids[i-1])
+			}
+		}
+	})
+
+	t.Run("slice increment within same interval", func(t *testing.T) {
+		// Generate multiple IDs quickly to trigger same-interval logic
+		id1 := NewID()
+		id2 := NewID()
+		id3 := NewID()
+
+		// All should be unique and ordered
+		if id1 >= id2 || id2 >= id3 {
+			t.Error("IDs not properly ordered within same 10µs interval")
+		}
+	})
+
+	t.Run("slice overflow uses the next interval", func(t *testing.T) {
+		future := setIDState(t, time.Hour)
+		idMu.Lock()
+		idSlice = sliceMask
+		idMu.Unlock()
+		if id := NewID(); id.Slice() != 0 || int64(id>>15) != future+1 {
+			t.Errorf("NewID() = interval %d slice %d, want interval %d slice 0", id>>15, id.Slice(), future+1)
+		}
+	})
+
+	t.Run("clock behind last interval", func(t *testing.T) {
+		// A wall clock step back, or a fake clock such as testing/synctest,
+		// must not reissue IDs from an interval already used.
+		future := setIDState(t, time.Hour)
+		prev := newIDFromParts(uint64(future), 0)
+		for i := range 2 * (sliceMask + 1) {
+			id := NewID()
+			if id <= prev {
+				t.Fatalf("ID[%d] = %d <= %d (not monotonic)", i, id, prev)
+			}
+			prev = id
+		}
+	})
+
+	t.Run("slice increments within interval", func(t *testing.T) {
+		// Generate several IDs quickly and verify slice increments
+		id1 := NewID()
+		id2 := NewID()
+		// If in same interval, slice should increment
+		if id1.Time().Equal(id2.Time()) && id2.Slice() != id1.Slice()+1 {
+			t.Errorf("Slice not incrementing: id1.Slice()=%d, id2.Slice()=%d", id1.Slice(), id2.Slice())
+		}
+	})
+}
+
+// TestID tests all ID type methods using table-driven tests.
+func TestID(t *testing.T) {
+	t.Parallel()
+
 	t.Run("String", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name      string
 				id        ID
@@ -109,6 +125,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					got := tt.id.String()
 					if tt.wantExact != "" && got != tt.wantExact {
 						t.Errorf("String() = %q, want %q", got, tt.wantExact)
@@ -124,6 +142,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("lexicographic order", func(t *testing.T) {
+			t.Parallel()
+
 			ids := make([]ID, 100)
 			for i := range ids {
 				ids[i] = NewID()
@@ -147,7 +167,11 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("MarshalJSON", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name string
 				id   ID
@@ -160,6 +184,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					got, err := tt.id.MarshalJSON()
 					if err != nil {
 						t.Fatalf("MarshalJSON error: %v", err)
@@ -177,6 +203,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("round trip", func(t *testing.T) {
+			t.Parallel()
+
 			original := NewID()
 			data, err := json.Marshal(original)
 			if err != nil {
@@ -193,7 +221,11 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("UnmarshalJSON", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input string
@@ -206,6 +238,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					var got ID
 					if err := got.UnmarshalJSON([]byte(tt.input)); err != nil {
 						t.Fatalf("UnmarshalJSON error: %v", err)
@@ -218,6 +252,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("errors", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input string
@@ -231,6 +267,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					var id ID
 					if err := json.Unmarshal([]byte(tt.input), &id); err == nil {
 						t.Error("expected error, got nil")
@@ -241,9 +279,13 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("MarshalJSONTo", func(t *testing.T) {
+		t.Parallel()
+
 		var _ jsonv2.MarshalerTo = ID(0)
 
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input map[ID]ID
@@ -254,6 +296,8 @@ func TestID(t *testing.T) {
 			}
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					got, err := jsonv2.Marshal(tt.input)
 					if err != nil {
 						t.Fatal(err)
@@ -267,10 +311,16 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("UnmarshalJSONFrom", func(t *testing.T) {
+		t.Parallel()
+
 		var _ jsonv2.UnmarshalerFrom = (*ID)(nil)
 
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			t.Run("map keys and values", func(t *testing.T) {
+				t.Parallel()
+
 				want := map[ID]ID{1: 10}
 				var got map[ID]ID
 				if err := jsonv2.Unmarshal([]byte(`{"\u0032":"k"}`), &got); err != nil {
@@ -282,6 +332,8 @@ func TestID(t *testing.T) {
 			})
 
 			t.Run("null resets the ID", func(t *testing.T) {
+				t.Parallel()
+
 				id := NewID()
 				if err := jsonv2.Unmarshal([]byte("null"), &id); err != nil {
 					t.Fatal(err)
@@ -293,8 +345,12 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("errors", func(t *testing.T) {
+			t.Parallel()
+
 			for _, input := range []string{`123`, `{"id":"2"}`, `"W"`, `"\u00"`} {
 				t.Run(input, func(t *testing.T) {
+					t.Parallel()
+
 					want := NewID()
 					id := want
 					if err := jsonv2.Unmarshal([]byte(input), &id); err == nil {
@@ -309,7 +365,11 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("IsZero", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name string
 				id   ID
@@ -322,6 +382,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					if got := tt.id.IsZero(); got != tt.want {
 						t.Errorf("IsZero() = %v, want %v", got, tt.want)
 					}
@@ -331,7 +393,11 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("Parse", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input string
@@ -346,6 +412,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					got, err := Parse(tt.input)
 					if err != nil {
 						t.Fatalf("Parse error: %v", err)
@@ -358,6 +426,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("round trip", func(t *testing.T) {
+			t.Parallel()
+
 			// Test round-trip for various IDs
 			ids := []ID{0, 1, 100, NewID(), ID(1 << 30), ID(1 << 60)}
 			for _, original := range ids {
@@ -373,6 +443,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("errors", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input string
@@ -387,6 +459,8 @@ func TestID(t *testing.T) {
 			}
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					_, err := Parse(tt.input)
 					if err == nil {
 						t.Error("expected error, got nil")
@@ -397,7 +471,11 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("Time", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			before := time.Now()
 			id := NewID()
 			after := time.Now()
@@ -413,6 +491,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("zero ID time", func(t *testing.T) {
+			t.Parallel()
+
 			id := ID(0)
 			idTime := id.Time()
 			// Zero ID should return epoch time (2026-01-01 00:00:00 UTC)
@@ -424,7 +504,11 @@ func TestID(t *testing.T) {
 	})
 
 	t.Run("Slice", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name string
 				id   ID
@@ -438,26 +522,22 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					if got := tt.id.Slice(); got != tt.want {
 						t.Errorf("Slice() = %d, want %d", got, tt.want)
 					}
 				})
 			}
 		})
-
-		t.Run("slice increments within interval", func(t *testing.T) {
-			// Generate several IDs quickly and verify slice increments
-			id1 := NewID()
-			id2 := NewID()
-			// If in same interval, slice should increment
-			if id1.Time().Equal(id2.Time()) && id2.Slice() != id1.Slice()+1 {
-				t.Errorf("Slice not incrementing: id1.Slice()=%d, id2.Slice()=%d", id1.Slice(), id2.Slice())
-			}
-		})
 	})
 
 	t.Run("Compare", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			id1 := ID(100)
 			id2 := ID(200)
 			id3 := ID(100)
@@ -476,6 +556,8 @@ func TestID(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					if got := tt.a.Compare(tt.b); got != tt.want {
 						t.Errorf("Compare() = %d, want %d", got, tt.want)
 					}
@@ -484,6 +566,8 @@ func TestID(t *testing.T) {
 		})
 
 		t.Run("ordering with generated IDs", func(t *testing.T) {
+			t.Parallel()
+
 			id1 := NewID()
 			id2 := NewID()
 
@@ -498,8 +582,143 @@ func TestID(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("MarshalText", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
+			tests := []struct {
+				name string
+				id   ID
+				want string
+			}{
+				{"zero ID", 0, "0"},
+				{"small ID", 1, "2"},
+				{"full-width ID", 1<<63 - 1, "FVVVVVVVVVVVU"},
+				{"generated ID", NewID(), ""},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
+					got, err := tt.id.MarshalText()
+					if err != nil {
+						t.Fatalf("MarshalText error: %v", err)
+					}
+					if tt.want != "" && string(got) != tt.want {
+						t.Errorf("MarshalText() = %q, want %q", got, tt.want)
+					}
+				})
+			}
+		})
+
+		t.Run("round trip", func(t *testing.T) {
+			t.Parallel()
+
+			original := NewID()
+			data, err := original.MarshalText()
+			if err != nil {
+				t.Fatalf("MarshalText error: %v", err)
+			}
+			var decoded ID
+			if err := decoded.UnmarshalText(data); err != nil {
+				t.Fatalf("UnmarshalText error: %v", err)
+			}
+			if decoded != original {
+				t.Errorf("Round trip failed: got %d, want %d", decoded, original)
+			}
+		})
+
+		t.Run("map key JSON encoding", func(t *testing.T) {
+			t.Parallel()
+
+			id1 := NewID()
+			id2 := NewID()
+
+			m := map[ID]string{
+				id1: "first",
+				id2: "second",
+			}
+
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatalf("Marshal map error: %v", err)
+			}
+
+			var decoded map[ID]string
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatalf("Unmarshal map error: %v", err)
+			}
+
+			if decoded[id1] != "first" {
+				t.Errorf("decoded[id1] = %q, want %q", decoded[id1], "first")
+			}
+			if decoded[id2] != "second" {
+				t.Errorf("decoded[id2] = %q, want %q", decoded[id2], "second")
+			}
+		})
+	})
+
+	t.Run("UnmarshalText", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
+			tests := []struct {
+				name  string
+				input string
+				want  ID
+			}{
+				{"zero char", "0", 0},
+				{"empty string", "", 0},
+				{"small ID", "2", 1},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
+					var got ID
+					if err := got.UnmarshalText([]byte(tt.input)); err != nil {
+						t.Fatalf("UnmarshalText error: %v", err)
+					}
+					if got != tt.want {
+						t.Errorf("UnmarshalText() = %d, want %d", got, tt.want)
+					}
+				})
+			}
+		})
+
+		t.Run("errors", func(t *testing.T) {
+			t.Parallel()
+
+			tests := []struct {
+				name  string
+				input string
+			}{
+				{"invalid ID too long", "ABCDEFGHIJKLMNO"},
+				{"invalid character", "!!!"},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
+					var id ID
+					if err := id.UnmarshalText([]byte(tt.input)); err == nil {
+						t.Error("expected error, got nil")
+					}
+				})
+			}
+		})
+	})
 }
 
+//nolint:paralleltest // Reconfigures the shared ID generator instance, which parallel NewID callers observe.
 func TestInitIDSlice(t *testing.T) {
 	// Reset to default after test
 	t.Cleanup(func() {
@@ -582,127 +801,19 @@ func TestInitIDSlice(t *testing.T) {
 	})
 }
 
-func TestIDMarshalText(t *testing.T) {
-	t.Run("valid", func(t *testing.T) {
-		tests := []struct {
-			name string
-			id   ID
-			want string
-		}{
-			{"zero ID", 0, "0"},
-			{"small ID", 1, "2"},
-			{"full-width ID", 1<<63 - 1, "FVVVVVVVVVVVU"},
-			{"generated ID", NewID(), ""},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				got, err := tt.id.MarshalText()
-				if err != nil {
-					t.Fatalf("MarshalText error: %v", err)
-				}
-				if tt.want != "" && string(got) != tt.want {
-					t.Errorf("MarshalText() = %q, want %q", got, tt.want)
-				}
-			})
-		}
-	})
-
-	t.Run("round trip", func(t *testing.T) {
-		original := NewID()
-		data, err := original.MarshalText()
-		if err != nil {
-			t.Fatalf("MarshalText error: %v", err)
-		}
-		var decoded ID
-		if err := decoded.UnmarshalText(data); err != nil {
-			t.Fatalf("UnmarshalText error: %v", err)
-		}
-		if decoded != original {
-			t.Errorf("Round trip failed: got %d, want %d", decoded, original)
-		}
-	})
-
-	t.Run("map key JSON encoding", func(t *testing.T) {
-		id1 := NewID()
-		id2 := NewID()
-
-		m := map[ID]string{
-			id1: "first",
-			id2: "second",
-		}
-
-		data, err := json.Marshal(m)
-		if err != nil {
-			t.Fatalf("Marshal map error: %v", err)
-		}
-
-		var decoded map[ID]string
-		if err := json.Unmarshal(data, &decoded); err != nil {
-			t.Fatalf("Unmarshal map error: %v", err)
-		}
-
-		if decoded[id1] != "first" {
-			t.Errorf("decoded[id1] = %q, want %q", decoded[id1], "first")
-		}
-		if decoded[id2] != "second" {
-			t.Errorf("decoded[id2] = %q, want %q", decoded[id2], "second")
-		}
-	})
-}
-
-func TestIDUnmarshalText(t *testing.T) {
-	t.Run("valid", func(t *testing.T) {
-		tests := []struct {
-			name  string
-			input string
-			want  ID
-		}{
-			{"zero char", "0", 0},
-			{"empty string", "", 0},
-			{"small ID", "2", 1},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				var got ID
-				if err := got.UnmarshalText([]byte(tt.input)); err != nil {
-					t.Fatalf("UnmarshalText error: %v", err)
-				}
-				if got != tt.want {
-					t.Errorf("UnmarshalText() = %d, want %d", got, tt.want)
-				}
-			})
-		}
-	})
-
-	t.Run("errors", func(t *testing.T) {
-		tests := []struct {
-			name  string
-			input string
-		}{
-			{"invalid ID too long", "ABCDEFGHIJKLMNO"},
-			{"invalid character", "!!!"},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				var id ID
-				if err := id.UnmarshalText([]byte(tt.input)); err == nil {
-					t.Error("expected error, got nil")
-				}
-			})
-		}
-	})
-}
-
 func TestIDList(t *testing.T) {
+	t.Parallel()
+
 	t.Run("UnmarshalText", func(t *testing.T) {
+		t.Parallel()
+
 		id1 := NewID()
 		id2 := NewID()
 		id3 := NewID()
 
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input string
@@ -721,6 +832,8 @@ func TestIDList(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					var got IDList
 					if err := got.UnmarshalText([]byte(tt.input)); err != nil {
 						t.Fatalf("UnmarshalText error: %v", err)
@@ -738,6 +851,8 @@ func TestIDList(t *testing.T) {
 		})
 
 		t.Run("errors", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name  string
 				input string
@@ -747,6 +862,8 @@ func TestIDList(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					var list IDList
 					if err := list.UnmarshalText([]byte(tt.input)); err == nil {
 						t.Error("expected error, got nil")
@@ -757,11 +874,15 @@ func TestIDList(t *testing.T) {
 	})
 
 	t.Run("MarshalText", func(t *testing.T) {
+		t.Parallel()
+
 		id1 := NewID()
 		id2 := NewID()
 		id3 := NewID()
 
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+
 			tests := []struct {
 				name string
 				list IDList
@@ -775,6 +896,8 @@ func TestIDList(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
 					got, err := tt.list.MarshalText()
 					if err != nil {
 						t.Fatalf("MarshalText error: %v", err)
@@ -787,6 +910,8 @@ func TestIDList(t *testing.T) {
 		})
 
 		t.Run("round trip", func(t *testing.T) {
+			t.Parallel()
+
 			original := IDList{id1, id2, id3}
 			data, err := original.MarshalText()
 			if err != nil {
