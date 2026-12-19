@@ -97,6 +97,12 @@ func InitIDSlice(instance, totalInstances int) error {
 	defer idMu.Unlock()
 	idInstance = uint64(instance)
 	idTotalInstances = uint64(totalInstances)
+	// Adding the new stride to a slice from another partition would keep
+	// issuing IDs in that partition until the clock advances. Exhaust the
+	// current interval so [NewID] starts the next one at idInstance.
+	if idSlice%idTotalInstances != idInstance {
+		idSlice = sliceMask
+	}
 	return nil
 }
 

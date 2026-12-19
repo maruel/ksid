@@ -706,15 +706,8 @@ func TestID(t *testing.T) {
 
 //nolint:paralleltest // Reconfigures the shared ID generator instance, which parallel NewID callers observe.
 func TestInitIDSlice(t *testing.T) {
-	// Reset to default after test
-	t.Cleanup(func() {
-		idMu.Lock()
-		idInstance = 0
-		idTotalInstances = 1
-		idMu.Unlock()
-	})
-
 	t.Run("valid configurations", func(t *testing.T) {
+		setIDState(t)
 		tests := []struct {
 			name           string
 			instance       int
@@ -758,11 +751,9 @@ func TestInitIDSlice(t *testing.T) {
 		}
 	})
 
-	t.Run("partitions slice space", func(t *testing.T) {
+	t.Run("partitions slice space within the same clock tick", func(t *testing.T) {
 		future := setIDState(t)
-		idMu.Lock()
-		idSlice = sliceMask
-		idMu.Unlock()
+		NewID() // Issue a slice in the default partition before configuring the instance.
 		if err := InitIDSlice(2, 3); err != nil {
 			t.Fatal(err)
 		}
