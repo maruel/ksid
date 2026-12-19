@@ -16,23 +16,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// setIDState makes the last issued interval ahead of the wall clock by ahead,
-// with the slice at the start of that interval, and restores the generator
-// state on cleanup. It returns the last issued interval.
-func setIDState(t *testing.T, ahead time.Duration) int64 {
-	idMu.Lock()
-	defer idMu.Unlock()
-	oldLastT, oldSlice, oldInstance, oldTotal := idLastT10us, idSlice, idInstance, idTotalInstances
-	t.Cleanup(func() {
-		idMu.Lock()
-		defer idMu.Unlock()
-		idLastT10us, idSlice, idInstance, idTotalInstances = oldLastT, oldSlice, oldInstance, oldTotal
-	})
-	idLastT10us = time.Now().Add(ahead).UnixMicro()/10 - epoch
-	idSlice, idInstance, idTotalInstances = 0, 0, 1
-	return idLastT10us
-}
-
 //nolint:paralleltest // Rewinds the shared ID generator state, which parallel NewID callers observe.
 func TestNewID(t *testing.T) {
 	t.Run("generates non-zero ID", func(t *testing.T) {
@@ -55,24 +38,12 @@ func TestNewID(t *testing.T) {
 		}
 	})
 
-	t.Run("slice increment within same interval", func(t *testing.T) {
-		// Generate multiple IDs quickly to trigger same-interval logic
-		id1 := NewID()
-		id2 := NewID()
-		id3 := NewID()
-
-		// All should be unique and ordered
-		if id1 >= id2 || id2 >= id3 {
-			t.Error("IDs not properly ordered within same 10µs interval")
-		}
-	})
-
 	t.Run("slice overflow uses the next interval", func(t *testing.T) {
-		future := setIDState(t, time.Hour)
+		future := setIDState(t)
 		idMu.Lock()
 		idSlice = sliceMask
 		idMu.Unlock()
-		if id := NewID(); id.Slice() != 0 || int64(id>>15) != future+1 {
+		if id := NewID(); id.Slice() != 0 || uint64(id>>15) != future+1 {
 			t.Errorf("NewID() = interval %d slice %d, want interval %d slice 0", id>>15, id.Slice(), future+1)
 		}
 	})
@@ -80,8 +51,8 @@ func TestNewID(t *testing.T) {
 	t.Run("clock behind last interval", func(t *testing.T) {
 		// A wall clock step back, or a fake clock such as testing/synctest,
 		// must not reissue IDs from an interval already used.
-		future := setIDState(t, time.Hour)
-		prev := newIDFromParts(uint64(future), 0)
+		future := setIDState(t)
+		prev := newIDFromParts(future, 0)
 		for i := range 2 * (sliceMask + 1) {
 			id := NewID()
 			if id <= prev {
@@ -92,17 +63,32 @@ func TestNewID(t *testing.T) {
 	})
 
 	t.Run("slice increments within interval", func(t *testing.T) {
-		// Generate several IDs quickly and verify slice increments
-		id1 := NewID()
-		id2 := NewID()
-		// If in same interval, slice should increment
-		if id1.Time().Equal(id2.Time()) && id2.Slice() != id1.Slice()+1 {
-			t.Errorf("Slice not incrementing: id1.Slice()=%d, id2.Slice()=%d", id1.Slice(), id2.Slice())
+		future := setIDState(t)
+		for _, slice := range []int{1, 2, 3} {
+			if id := NewID(); uint64(id>>15) != future || id.Slice() != slice {
+				t.Fatalf("NewID() = interval %d slice %d, want interval %d slice %d", id>>15, id.Slice(), future, slice)
+			}
 		}
 	})
 }
 
-// TestID tests all ID type methods using table-driven tests.
+func TestIDInterval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		offset int64
+		want   uint64
+	}{
+		{-10, 0},
+		{0, 0},
+		{9, 0},
+		{10, 1},
+	} {
+		if got := idInterval(time.UnixMicro(epoch*10 + tc.offset)); got != tc.want {
+			t.Errorf("interval at epoch %+d µs = %d, want %d", tc.offset, got, tc.want)
+		}
+	}
+}
+
 func TestID(t *testing.T) {
 	t.Parallel()
 
@@ -773,30 +759,17 @@ func TestInitIDSlice(t *testing.T) {
 	})
 
 	t.Run("partitions slice space", func(t *testing.T) {
-		// Reset state
+		future := setIDState(t)
 		idMu.Lock()
-		idLastT10us = 0
+		idSlice = sliceMask
 		idMu.Unlock()
-
-		// Configure 4 instances
-		if err := InitIDSlice(2, 4); err != nil {
-			t.Fatalf("InitIDSlice error: %v", err)
+		if err := InitIDSlice(2, 3); err != nil {
+			t.Fatal(err)
 		}
-
-		// Generate IDs and verify slice values
-		id1 := NewID()
-		id2 := NewID()
-		id3 := NewID()
-
-		// Instance 2 should generate slices: 2, 6, 10, ...
-		if id1.Slice()%4 != 2 {
-			t.Errorf("id1.Slice() = %d, want %%4 == 2", id1.Slice())
-		}
-		if id2.Slice()%4 != 2 {
-			t.Errorf("id2.Slice() = %d, want %%4 == 2", id2.Slice())
-		}
-		if id3.Slice()%4 != 2 {
-			t.Errorf("id3.Slice() = %d, want %%4 == 2", id3.Slice())
+		for _, slice := range []int{2, 5, 8} {
+			if id := NewID(); uint64(id>>15) != future+1 || id.Slice() != slice {
+				t.Fatalf("NewID() = interval %d slice %d, want interval %d slice %d", id>>15, id.Slice(), future+1, slice)
+			}
 		}
 	})
 }
@@ -993,4 +966,21 @@ func BenchmarkID(b *testing.B) {
 			_, _ = uuid.Parse(s)
 		}
 	})
+}
+
+// setIDState makes the last issued interval an hour ahead of the wall clock,
+// with the slice at the start of that interval, and restores the generator
+// state on cleanup. It returns the last issued interval.
+func setIDState(t *testing.T) uint64 {
+	idMu.Lock()
+	defer idMu.Unlock()
+	oldLastT, oldSlice, oldInstance, oldTotal := idLastT10us, idSlice, idInstance, idTotalInstances
+	t.Cleanup(func() {
+		idMu.Lock()
+		defer idMu.Unlock()
+		idLastT10us, idSlice, idInstance, idTotalInstances = oldLastT, oldSlice, oldInstance, oldTotal
+	})
+	idLastT10us = idInterval(time.Now().Add(time.Hour))
+	idSlice, idInstance, idTotalInstances = 0, 0, 1
+	return idLastT10us
 }

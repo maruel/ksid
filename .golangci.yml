@@ -82,7 +82,7 @@ linters:
         settings: {}
       idiomcheck:
         type: module
-        description: Owner Go idioms for test helpers, sets, test defers and sleeps, method tests, typed constants and test logs.
+        description: Owner Go idioms for test helpers, sets, test defers and sleeps, method tests, typed constants, test logs and t.Fatal off the test goroutine.
         settings: {}
       methodfilecheck:
         type: module
@@ -90,30 +90,16 @@ linters:
         settings: {}
     exhaustive:
       default-signifies-exhaustive: true
+    funcorder:
+      function: true
     gocritic:
       enabled-tags:
         - diagnostic
         - style
         - performance
-      disabled-checks:
-        - appendAssign
-        - exitAfterDefer
-        - unnamedResult
-    gosec:
-      excludes:
-        - G101
-        - G107
-        - G110
-        - G115
-        - G204
-        - G301
-        - G302
-        - G304
-        - G306
-        - G703
-        - G704
-        - G705
-        - G706
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     revive:
       rules:
         - name: exported
@@ -122,3 +108,6 @@ formatters:
   enable:
     - gofmt
     - goimports
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
