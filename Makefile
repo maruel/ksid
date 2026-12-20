@@ -15,6 +15,7 @@ $(GCL): .custom-gcl.yml Makefile go.mod
 # custom-gcl run also checks the gofmt and goimports formatters configured in
 # .golangci.yml.
 verify: $(GCL)
+	@go tool release check
 	@go mod tidy -diff
 	@go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 	@./$(GCL) config verify
@@ -37,5 +38,5 @@ help:
 	@echo ''
 	@echo 'Available targets:'
 	@printf '  %-14s - %s\n' 'make fix' 'Apply every autofix'
-	@printf '  %-14s - %s\n' 'make verify' 'Static gate: golangci-lint, go mod tidy, actionlint, licenses, executables'
+	@printf '  %-14s - %s\n' 'make verify' 'Static gate: release notes, golangci-lint, go mod tidy, actionlint, licenses, executables'
 	@printf '  %-14s - %s\n' 'make test' 'Run Go tests with coverage and benchmark smoke checks'
