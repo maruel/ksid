@@ -97,6 +97,11 @@ linters:
         - diagnostic
         - style
         - performance
+    gosec:
+      excludes:
+        # exec.Command runs no shell, and G204 flags every non-constant argument.
+        # G702 still tracks tainted input into commands.
+        - G204
     nolintlint:
       require-explanation: true
       require-specific: true

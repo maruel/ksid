@@ -1,4 +1,3 @@
-/.custom-gcl.sha
 /codecov
 /codecov.SHA256SUM
 /codecov.SHA256SUM.sig
@@ -7,5 +6,6 @@
 /codecov.exe.SHA256SUM.sig
 /coverage.txt
 /custom-gcl
+/custom-gcl.exe
 /go.work
 /go.work.sum
