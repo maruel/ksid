@@ -17,7 +17,6 @@
 package ksid
 
 import (
-	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -248,12 +247,17 @@ func (id *ID) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	return id.UnmarshalText([]byte(tok.String()))
 }
 
-// MarshalText implements encoding.TextMarshaler.
+// MarshalText implements [encoding.TextMarshaler].
 // This allows ID to be used as a map key in JSON encoding.
 func (id ID) MarshalText() ([]byte, error) {
+	return id.AppendText(nil)
+}
+
+// AppendText implements [encoding.TextAppender] using the same encoding as [ID.String].
+func (id ID) AppendText(b []byte) ([]byte, error) {
 	var buf [idEncodedLen]byte
 	i := id.encode(&buf)
-	return bytes.Clone(buf[i:]), nil
+	return append(b, buf[i:]...), nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.

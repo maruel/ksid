@@ -5,6 +5,7 @@
 package ksid
 
 import (
+	"encoding"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"maps"
@@ -569,6 +570,50 @@ func TestID(t *testing.T) {
 		})
 	})
 
+	t.Run("AppendText", func(t *testing.T) {
+		t.Parallel()
+
+		var _ encoding.TextAppender = ID(0)
+
+		tests := []struct {
+			name string
+			id   ID
+			want string
+		}{
+			{"zero ID", 0, "0"},
+			{"maximum ID", 1<<64 - 1, "VVVVVVVVVVVVU"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				got, err := tt.id.AppendText(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != tt.want {
+					t.Errorf("AppendText(nil) = %q, want %q", got, tt.want)
+				}
+			})
+		}
+
+		t.Run("preserves prefix in a reusable buffer", func(t *testing.T) {
+			t.Parallel()
+
+			buf := [3]byte{'i', '='}
+			got, err := ID(1).AppendText(buf[:2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "i=2" {
+				t.Fatalf("AppendText(%q) = %q, want %q", "i=", got, "i=2")
+			}
+			if &got[0] != &buf[0] {
+				t.Error("AppendText did not reuse the supplied buffer")
+			}
+		})
+	})
+
 	t.Run("MarshalText", func(t *testing.T) {
 		t.Parallel()
 
@@ -926,6 +971,15 @@ func BenchmarkID(b *testing.B) {
 		b.ResetTimer()
 		for b.Loop() {
 			_ = id.String()
+		}
+	})
+
+	b.Run("AppendText", func(b *testing.B) {
+		id := NewID()
+		var buf [idEncodedLen]byte
+		b.ReportAllocs()
+		for b.Loop() {
+			_, _ = id.AppendText(buf[:0])
 		}
 	})
 
